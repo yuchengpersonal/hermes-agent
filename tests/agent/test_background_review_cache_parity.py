@@ -169,6 +169,35 @@ def test_review_fork_inherits_parent_cached_system_prompt():
     )
 
 
+def test_review_fork_inherits_parent_cached_system_prompt_static():
+    """The non-routed fork must inherit _cached_system_prompt_static (#166111).
+
+    The static tier decides where the system-prompt cache breakpoint splits;
+    rebuilding it on the fork re-reads prompt files and can land the marker
+    elsewhere, so the fork misses the parent's warm cache even though the
+    full prompt bytes are identical. /btw already copies both fields for
+    exactly this reason (agent/side_question_request.py).
+    """
+    import run_agent
+    from agent.background_review import build_cache_parity_fork
+
+    agent = _make_agent_stub(run_agent.AIAgent)
+    agent._cached_system_prompt_static = (
+        "PARENT-STATIC-TIER — must be inherited verbatim for cache-breakpoint parity"
+    )
+
+    _Recorder = _make_recorder_class()
+
+    with patch.object(run_agent, "AIAgent", _Recorder):
+        fork, _rt, routed = build_cache_parity_fork(agent, max_iterations=5)
+        assert not routed
+        assert fork._cached_system_prompt_static == agent._cached_system_prompt_static, (
+            "Review fork did not inherit the parent's _cached_system_prompt_static — "
+            "the fork rebuilds the static tier and the cache breakpoint can split "
+            "the same prompt at a different character (#166111)."
+        )
+
+
 def test_review_fork_inherits_parent_ephemeral_system_prompt():
     """The fork must send the parent's complete effective system prompt.
 

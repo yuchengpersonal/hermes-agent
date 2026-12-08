@@ -1127,6 +1127,14 @@ def build_cache_parity_fork(
     # routed fork build its own.
     if not _routed:
         review_agent._cached_system_prompt = agent._cached_system_prompt
+        # The static tier decides where the system-prompt cache breakpoint
+        # splits; rebuilding it on the fork re-reads prompt files and can
+        # land the marker elsewhere, so the same prompt bytes miss the
+        # parent's warm cache (#166111). /btw copies both fields for the
+        # same reason (agent/side_question_request.py).
+        review_agent._cached_system_prompt_static = getattr(
+            agent, "_cached_system_prompt_static", None
+        )
         review_agent.session_start = agent.session_start
         # Cache-scope parity (#109964): the fork shares the parent's physical session_id and
         # byte-identical prefix, but is _persist_disabled (declared scope fails closed) and
