@@ -113,7 +113,11 @@ def recover_auth_failure(agent, pool, *, status_code, has_retried_429, error_con
             "not a transient auth failure).", status_code if status_code is not None else "auth",
             agent.provider or "provider",
         )
-        return False, has_retried_429
+        # The lapsed row cannot be refreshed back to health, but the pool may
+        # hold a healthy row: bench the dead one and rotate to it (#166644).
+        # Rotation mints no tokens, so the no-refresh guard still holds, and a
+        # single-row pool falls through to (False, ...) unchanged.
+        return (True, False) if rotate_and_swap(403, "entitlement") else (False, has_retried_429)
     provider = agent.provider
     # Only a 401 is the "valid key refused" shape worth backing off on; a non-entitlement 403
     # keeps the capped-refresh path and fails fast.
