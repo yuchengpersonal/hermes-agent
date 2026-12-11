@@ -186,10 +186,6 @@ class BackupInProgressError(RuntimeError):
     """Raised when another process already owns the Hermes backup slot."""
 
 
-class _SQLiteSnapshotError(RuntimeError):
-    pass
-
-
 @contextmanager
 def _backup_operation_lock(hermes_home: Path, timeout_seconds: float = 0.25):
     """Acquire one cross-process backup slot for full and quick snapshots."""
@@ -410,7 +406,7 @@ def _write_zip_entries(
     *, on_db_failure, on_error, on_progress, track_bytes: bool) -> int:
     """Add every ``(abs_path, rel_path)`` to *zf*, WAL-safe for ``*.db``; return bytes archived.
 
-    ``on_db_failure(rel_path)`` runs when a SQLite snapshot fails (may raise to abort);
+    ``on_db_failure(rel_path)`` runs when a SQLite snapshot fails;
     ``on_error(rel_path, exc)`` records a read failure; ``on_progress(i)`` fires every 500 files;
     ``track_bytes`` stats plain files for the size total.
     """
@@ -1915,11 +1911,15 @@ def _write_full_zip_backup_locked(out_path: Path, hermes_root: Path, extra: list
     logger.info("automatic backup phase=scan status=complete duration_ms=%.1f files=%d",
                 (time.monotonic() - scan_started) * 1000, len(files_to_add))
 
-    def _db_failure(rel_path: Path) -> None:
-        logger.warning("Full-zip backup aborted: SQLite snapshot failed for %s", rel_path)
-        raise _SQLiteSnapshotError(str(rel_path))
-
     errors: list[str] = []
+
+    def _db_failure(rel_path: Path) -> None:
+        # Record and keep going, like manual `hermes backup`: one locked or
+        # unreadable *.db (e.g. a running Chromium profile under HERMES_HOME)
+        # must not throw the whole archive away; the rest is published as
+        # the *.incomplete.zip salvage and the run still reports failure.
+        logger.warning("Full-zip backup: SQLite snapshot failed for %s, skipping it", rel_path)
+        errors.append(f"{rel_path}: SQLite safe copy failed")
 
     def _capped_errors() -> str:
         # Cap the logged list: a broken tree can fail thousands of entries in one run.
@@ -1952,7 +1952,7 @@ def _write_full_zip_backup_locked(out_path: Path, hermes_root: Path, extra: list
                 on_error=lambda rel, exc: errors.append(f"{rel}: {exc}"),
                 on_progress=lambda i: logger.info(
                     "automatic backup phase=archive status=progress completed=%d total=%d", i, len(files_to_add)))
-    except (OSError, _SQLiteSnapshotError) as exc:
+    except OSError as exc:
         # The hidden partial is already gone; ``out_path`` may be a previous valid backup: keep it.
         logger.warning("Full-zip backup: zip write failed: %s", exc)
         return None

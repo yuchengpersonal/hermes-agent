@@ -1839,6 +1839,29 @@ class TestFailedZipMemberRecovery:
             assert zf.read("config.yaml") == b"model: test\n"
             assert zf.testzip() is None
 
+    def test_failed_sqlite_snapshot_keeps_incomplete_salvage(self, tmp_path):
+        """One unreadable *.db must not throw the whole pre-update archive away.
+
+        A locked Chromium profile database under HERMES_HOME used to abort
+        the automatic backup with no salvage at all; manual ``hermes backup``
+        records the failure and keeps the rest as ``*.incomplete.zip``.
+        """
+        hermes_home = tmp_path / ".hermes"
+        (hermes_home / "pin" / "Default").mkdir(parents=True)
+        (hermes_home / "config.yaml").write_bytes(b"model: test\n")
+        (hermes_home / "pin" / "Default" / "History.db").write_bytes(
+            b"not a sqlite database at all" * 10)
+
+        from hermes_cli.backup import create_pre_update_backup
+
+        assert create_pre_update_backup(hermes_home=hermes_home) is None
+        salvages = list((hermes_home / "backups").glob("pre-update-*.incomplete.zip"))
+        assert len(salvages) == 1
+        with zipfile.ZipFile(salvages[0]) as zf:
+            assert zf.read("config.yaml") == b"model: test\n"
+            assert "pin/Default/History.db" not in zf.namelist()
+            assert zf.testzip() is None
+
     def test_incomplete_pre_update_backup_does_not_rotate_last_complete(self, tmp_path, monkeypatch):
         hermes_home = tmp_path / ".hermes"
         hermes_home.mkdir()
