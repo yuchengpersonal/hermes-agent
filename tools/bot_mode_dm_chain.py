@@ -95,7 +95,9 @@ def send_gated(targets: list[str], reply: bool, body: str, content_for, sender: 
         target, key = (notify_only or normal)[0]
         wake = "none" if notify_only or not reply else "notify"
         raw = _dispatch(target, content_for(wake != "none"), sender, wake=wake)
-        _release_failed(admission, [(key, json.loads(raw))])
+        ack = json.loads(raw)
+        _release_failed(admission, [(key, ack)])
+        admission.note_delivery(ack.get("process_id"))
         return raw
     for target, key in notify_only:
         acks.append((key, {"to": f"@{target}", **json.loads(
@@ -104,6 +106,7 @@ def send_gated(targets: list[str], reply: bool, body: str, content_for, sender: 
         if normal else {"status": "queued", "fan_out": []}
     acks += list(zip([k for _t, k in normal], combined.get("fan_out", [])))
     _release_failed(admission, acks)
+    admission.note_delivery(combined.get("process_id"))
     combined["fan_out"] = ([{"to": f"@{t}", "error": admission.refused[k]} for t, k in refused]
                            + [ack for _k, ack in acks])
     return json.dumps(combined)

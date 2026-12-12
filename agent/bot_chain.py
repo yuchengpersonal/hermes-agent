@@ -18,6 +18,7 @@ Recipients are compared by the identity the receiving turn's author id carries (
 from __future__ import annotations
 
 import hashlib
+import re
 import threading
 import time
 from dataclasses import dataclass, field
@@ -41,7 +42,8 @@ def _hops(author: Optional[dict]) -> int:
 
 
 def _new_state(now: float) -> dict:
-    return {"hops": 0, "sent": 0, "asks": set(), "no_reply_from": None, "updated": now}
+    return {"hops": 0, "sent": 0, "asks": set(), "no_reply_from": None, "updated": now,
+            "deliveries": set()}
 
 
 def _bound_key(agent: Any) -> str:
@@ -68,11 +70,26 @@ def carry_chain(old_session_id: str, new_session_id: str) -> None:
             _CHAINS.setdefault(str(new_session_id), state)
 
 
+# The completion notice a tracked delivery runner wakes its sender with
+# (tools/process_registry_notifications.format_process_notification): it names the runner, which
+# is how a reply wake is told from any other machine-started turn (#167952).
+_COMPLETION_NOTICE_RE = re.compile(
+    r"Background process (\S+) (?:completed normally|exited|terminated by|marked lost)\b")
+
+
+def _completed_deliveries(state: dict, user_message: Any) -> set:
+    """This chain's own delivery runners whose completion notice ``user_message`` carries."""
+    return state.get("deliveries", set()) & set(_COMPLETION_NOTICE_RE.findall(str(user_message or "")))
+
+
 def on_turn_start(agent: Any, turn_author: Optional[dict], display_kind: Optional[str],
                   user_message: Any = None) -> None:
     """Set the hop this session's turn runs at. A bot-authored turn runs at the hop its envelope names
-    (or one past this side's own count, whichever is higher); a completion wake after this bot sent a
-    message carries the answer, which is one more hop; a person's message ends the chain. A fork
+    (or one past this side's own count, whichever is higher); the completion wake of this bot's own
+    ``message_agent`` delivery carries the answer, which is one more hop, while any other
+    machine-started turn (cron output, a background command, a delegation result) is not an
+    agent-to-agent message and neither counts nor keeps the chain alive; a person's message ends
+    the chain. A fork
     (background review, side question) shares the session id but is not the conversation: no change."""
     if getattr(agent, "_turn_origin", None):
         return
@@ -95,6 +112,10 @@ def on_turn_start(agent: Any, turn_author: Optional[dict], display_kind: Optiona
             # does, so it survives every transport (the Desktop relay rebuilds the author).
             state["no_reply_from"] = turn_author.get("id") if NO_REPLY_MARKER in str(user_message or "") else None
         elif state is not None and is_machinery_display_kind(display_kind):
+            completed = _completed_deliveries(state, user_message)
+            if not completed:
+                return  # not this chain's answer: no hop, and the cooldown keeps running
+            state["deliveries"] -= completed
             if state["sent"] > state["hops"]:
                 state["hops"] = state["sent"] = state["sent"] + 1
             state["no_reply_from"] = None
@@ -122,6 +143,16 @@ class Admission:
     def envelope(self) -> dict:
         # Hop 1 is what a receiver assumes for an envelope without the field, so it is left out.
         return {"hops": self.hop} if self.hop > 1 else {}
+
+    def note_delivery(self, process_id: Any) -> None:
+        """Remember the tracked runner carrying this call's reply, so its completion wake — and
+        only that wake — counts as the answer's hop (#167952)."""
+        if not process_id:
+            return
+        with _LOCK:
+            state = _CHAINS.get(self.key)
+            if state is not None:
+                state.setdefault("deliveries", set()).add(str(process_id))
 
     def release(self, recipient: str) -> None:
         """Nothing reached ``recipient`` (a definite no-send): forget its ask, and the call's hop once

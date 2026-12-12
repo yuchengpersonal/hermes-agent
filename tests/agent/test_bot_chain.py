@@ -163,3 +163,35 @@ def test_a_disabled_guard_turns_the_bot_mode_rules_off(bot_chain, monkeypatch):
               message=f"{NO_REPLY_MARKER} hi")
         refusal, envelope, notify_only = _send(bot_chain, beta, "bot:alpha", "same")
         assert (refusal, envelope, notify_only) == (None, {}, False)
+
+
+def test_a_wake_that_is_not_a_reply_spends_no_hop(bot_chain):
+    """#167952: a cron delivery or a background command finishing after a send is not the other
+    agent answering, so one-way notes between such wakes stay within the cap."""
+    alpha = _agent("alpha-chat")
+    _turn(bot_chain, alpha)  # a person's turn
+    assert _send(bot_chain, alpha, "bot:beta", "note 1")[0] is None
+    _turn(bot_chain, alpha, kind="process_complete",
+          message="[IMPORTANT: Background process proc-bg completed normally (exit code 0).]")
+    assert _send(bot_chain, alpha, "bot:beta", "note 2")[0] is None
+    _turn(bot_chain, alpha, kind="internal_notification", message="cron output")
+    assert _send(bot_chain, alpha, "bot:beta", "note 3")[0] is None
+
+
+def test_only_own_delivery_completion_counts_as_the_answer_hop(bot_chain):
+    """#167952: the completion wake of this chat's own ``message_agent`` runner is the answer and
+    counts once; another process completing, or the same notice again, does not."""
+    alpha = _agent("alpha-chat")
+    _turn(bot_chain, alpha)
+    admission = bot_chain.admit_send(alpha, ["bot:beta"], "question")
+    admission.note_delivery("proc-delivery")
+    _turn(bot_chain, alpha, kind="process_complete",
+          message="[IMPORTANT: Background process proc-other completed normally (exit code 0).]")
+    assert bot_chain._CHAINS["alpha-chat"]["hops"] == 0
+    _turn(bot_chain, alpha, kind="process_complete",
+          message="[IMPORTANT: Background process proc-delivery completed normally (exit code 0)."
+                  "\nOutput:\nReply from Beta: done]")
+    assert bot_chain._CHAINS["alpha-chat"]["hops"] == 2
+    _turn(bot_chain, alpha, kind="process_complete",
+          message="[IMPORTANT: Background process proc-delivery completed normally (exit code 0).]")
+    assert bot_chain._CHAINS["alpha-chat"]["hops"] == 2
