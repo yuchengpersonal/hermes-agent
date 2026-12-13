@@ -163,3 +163,24 @@ def test_a_disabled_guard_turns_the_bot_mode_rules_off(bot_chain, monkeypatch):
               message=f"{NO_REPLY_MARKER} hi")
         refusal, envelope, notify_only = _send(bot_chain, beta, "bot:alpha", "same")
         assert (refusal, envelope, notify_only) == (None, {}, False)
+
+
+def test_a_person_joining_a_running_turn_ends_the_chain(bot_chain, monkeypatch):
+    """#167953: a steer/redirect folds a person's message into the running bot turn without
+    starting a new one; the chain still ends, so the send it asks for is hop 1 again."""
+    from types import SimpleNamespace
+
+    from gateway.session_busy_controls import person_input_joined
+    from gateway.session_contract import SessionRef
+
+    _settings(bot_chain, monkeypatch, max_hops=2)
+    alpha = _agent("alpha-chat")
+    _turn(bot_chain, alpha, {"id": "bot:beta", "name": "beta", "is_bot": True})
+    assert _send(bot_chain, alpha, "bot:gamma", "one")[0] is None
+    assert "max_hops" in _send(bot_chain, alpha, "bot:delta", "two")[0]
+
+    authority = SimpleNamespace(runner=SimpleNamespace(_peek_session_state=None),
+                                sessions={"alpha-chat": SimpleNamespace(route="route")})
+    person_input_joined(authority, SessionRef("profile", "alpha-chat"))
+    refusal, envelope, _ = _send(bot_chain, alpha, "bot:delta", "two")
+    assert refusal is None and envelope == {}

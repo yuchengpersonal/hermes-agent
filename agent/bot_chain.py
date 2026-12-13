@@ -68,6 +68,16 @@ def carry_chain(old_session_id: str, new_session_id: str) -> None:
             _CHAINS.setdefault(str(new_session_id), state)
 
 
+def end_chain(session_id: Any) -> None:
+    """A person's message ends the chain (#167953), whether it starts a turn (``on_turn_start``)
+    or joins a running one as a steer/redirect: the next ``message_agent`` send is hop 1 of a
+    fresh exchange, and the identical-ask / no-reply state goes with the count."""
+    if not session_id:
+        return
+    with _LOCK:
+        _CHAINS.pop(str(session_id), None)
+
+
 def on_turn_start(agent: Any, turn_author: Optional[dict], display_kind: Optional[str],
                   user_message: Any = None) -> None:
     """Set the hop this session's turn runs at. A bot-authored turn runs at the hop its envelope names

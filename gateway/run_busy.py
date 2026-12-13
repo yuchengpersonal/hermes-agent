@@ -832,6 +832,11 @@ class GatewayBusySessionMixin:
         turn = self._session_state(session_key).turn
         if turn.agent is not running_agent:
             return None
+        if not getattr(event, "internal", False) and not getattr(event.source, "is_bot", False):
+            # A person's steer/redirect ends the bot-to-bot hop chain (#167953), as at turn
+            # start; a bot's folded message keeps counting.
+            from agent.bot_chain import end_chain
+            end_chain(getattr(running_agent, "session_id", None))
         running = turn.running_event()  # a drained queued follow-up's event, else the opener's
         if running is not None:
             running.clear_turn_origin()  # a person's input joined it: no longer only a Hermes wake's

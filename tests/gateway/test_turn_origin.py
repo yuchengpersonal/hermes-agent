@@ -353,3 +353,27 @@ async def test_session_steer_and_redirect_clear_the_origin_only_once_accepted(ve
                           {'session_id': 's', 'text': 'use the staging db', 'execution_generation': 1}, verb=verb)
     assert (reply['status'] != 'rejected') is clears
     assert wake.turn_origin() == (None if clears else 'delegation_result')
+
+
+def test_a_person_s_folded_message_ends_the_bot_chain_but_a_bot_s_does_not(monkeypatch):
+    """#167953, messaging lane: ``_fold_into_running_turn`` is where an accepted steer/redirect
+    joins the turn; a person's event ends the hop chain, a bot's keeps counting."""
+    import dataclasses
+
+    from agent import bot_chain
+    from gateway.bot_loop_guard import BotLoopGuardSettings
+    from gateway.run import GatewayRunner
+
+    monkeypatch.setattr(bot_chain, "_CHAINS", {"alpha-chat": {"hops": 2, "sent": 2, "asks": set(),
+                                                              "no_reply_from": None, "updated": 0.0}})
+    monkeypatch.setattr(bot_chain, "_settings", lambda: BotLoopGuardSettings(max_hops=2))
+    runner = GatewayRunner(config=GatewayConfig())
+    receiver = _Receiver()
+    receiver.session_id = "alpha-chat"
+    _wake, person = _wake_turn(runner, "key", receiver)
+    bot_event = MessageEvent(text="ping", source=dataclasses.replace(person.source, is_bot=True),
+                             message_id="B")
+    runner._fold_into_running_turn(receiver, "key", bot_event)
+    assert "alpha-chat" in bot_chain._CHAINS
+    runner._fold_into_running_turn(receiver, "key", person)
+    assert "alpha-chat" not in bot_chain._CHAINS

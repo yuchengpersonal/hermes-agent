@@ -180,7 +180,10 @@ def adopts_owner_agent(authority, ref):
 
 def person_input_joined(authority, ref):
     """An accepted ``session.steer``/``session.redirect`` joined the running turn: its event no
-    longer answers only a Hermes producer, so ``turn_origin()`` reads ``None`` for the rest of it."""
+    longer answers only a Hermes producer, so ``turn_origin()`` reads ``None`` for the rest of it.
+    A person's message also ends the bot-to-bot hop chain (#167953), as at turn start."""
+    from agent.bot_chain import end_chain
+    end_chain(ref.session_id)
     from gateway.session_detached import running_key
     runner = authority.runner
     peek = getattr(runner, '_peek_session_state', None)
