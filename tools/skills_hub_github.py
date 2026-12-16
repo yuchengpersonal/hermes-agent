@@ -193,11 +193,13 @@ def _skip_bundle_file(rel_path: str) -> bool:
 
 def _tree_members(entries: list[dict], prefix: str):
     """``(rel_path, item_path, is_regular_blob)`` for every git-tree entry under ``prefix``. Symlinks
-    (mode 120000) and non-blobs report ``is_regular_blob=False`` so callers can reject a SKILL.md-linked
-    symlink instead of silently following it."""
+    (mode 120000) and submodules (type ``commit``) report ``is_regular_blob=False`` so callers can
+    reject a SKILL.md-linked symlink instead of silently following it. Directory entries (type
+    ``tree``) are skipped: the recursive tree already lists the blobs under them, and a SKILL.md
+    mention of a support folder (``assets/examples/``) is not an escape attempt (#170964)."""
     for item in entries:
         item_path = item.get("path", "")
-        if item_path.startswith(prefix):
+        if item_path.startswith(prefix) and item.get("type") != "tree":
             yield item_path[len(prefix):], item_path, item.get("type") == "blob" and item.get("mode") != "120000"
 
 
@@ -378,7 +380,8 @@ class GitHubSource(SkillSource):
             if rel_path in symlinked:
                 logger.warning("Rejected non-regular referenced file in skill bundle: %s%s", prefix, rel_path)
                 return None
-            if rel_path not in files:
+            # A referenced directory is satisfied by the files collected under it.
+            if rel_path not in files and not any(f.startswith(f"{rel_path}/") for f in files):
                 logger.warning(
                     "Referenced skill support file is missing; continuing without it: %s%s", prefix, rel_path)
         return complete

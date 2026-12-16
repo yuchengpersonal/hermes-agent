@@ -239,6 +239,40 @@ def test_github_source_rejects_symlink_in_referenced_directory(monkeypatch):
     assert source.fetch("owner/repo/skill") is None
 
 
+def test_github_source_referenced_directory_is_not_a_symlink(monkeypatch):
+    """Regression for #170964: a SKILL.md mention of a support folder
+    (``assets/examples/``) must not reject the bundle — the recursive tree
+    reports the folder as a ``tree`` entry, not a symlink. A symlink or
+    submodule at the same path still hard-rejects."""
+    source = GitHubSource(GitHubAuth())
+    skill_md = "---\nname: x\ndescription: d\n---\nSee `assets/examples/` for samples.\n"
+    monkeypatch.setattr(source, "_fetch_file_content", lambda _repo, path, ref=None: skill_md)
+    monkeypatch.setattr(source, "_fetch_file_bytes", lambda _repo, path, ref=None: b"x")
+
+    source._tree_cache["owner/repo"] = (
+        "main",
+        [
+            {"path": "skill/SKILL.md", "type": "blob", "mode": "100644"},
+            {"path": "skill/assets", "type": "tree", "mode": "040000"},
+            {"path": "skill/assets/examples", "type": "tree", "mode": "040000"},
+            {"path": "skill/assets/examples/a.md", "type": "blob", "mode": "100644"},
+        ],
+    )
+    bundle = source.fetch("owner/repo/skill")
+    assert bundle is not None
+    assert "assets/examples/a.md" in bundle.files
+
+    for entry in (
+        {"path": "skill/assets/examples", "type": "blob", "mode": "120000"},
+        {"path": "skill/assets/examples", "type": "commit", "mode": "160000"},
+    ):
+        source._tree_cache["owner/repo"] = (
+            "main",
+            [{"path": "skill/SKILL.md", "type": "blob", "mode": "100644"}, entry],
+        )
+        assert source.fetch("owner/repo/skill") is None
+
+
 def test_github_source_fetch_downloads_full_skill_directory(monkeypatch):
     """Support files a skill keeps outside SKILL.md-linked paths still install.
 
