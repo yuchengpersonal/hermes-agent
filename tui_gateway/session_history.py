@@ -204,8 +204,10 @@ def _strip_trailing_screenshot_placeholders(text: str) -> tuple[str, int]:
     return "\n".join(lines), count
 
 
-def _user_image_display_text(content: Any) -> str | None:
-    """Project verified native-vision images as refs without changing stored/model content."""
+def _user_image_display_text(content: Any, *, typed_ask: str | None = None) -> str | None:
+    """Project verified native-vision images as refs without changing stored/model content. A trailing
+    text part is the turn's injected context when the row carries its ``typed_ask`` stamp (the stamp is
+    only written when that context was appended), so it is dropped like a memory fence."""
     if not isinstance(content, list) or len(content) < 2 or not isinstance(content[0], dict):
         return None
     text_part = content[0]
@@ -253,7 +255,7 @@ def _user_image_display_text(content: Any) -> str | None:
     if len(content) > 1 + len(paths):
         from session_rules.turns import sanitize_context
         memory = content[-1]
-        if not isinstance(memory, dict) or memory.get("type") != "text" or not isinstance(memory.get("text"), str) or sanitize_context(memory["text"]).strip():
+        if not isinstance(memory, dict) or memory.get("type") != "text" or not isinstance(memory.get("text"), str) or (typed_ask is None and sanitize_context(memory["text"]).strip()):
             return None
     for path, part in zip(paths, image_parts):
         if not Path(path).is_absolute() or not isinstance(part, dict) or part.get("type") != "image_url":
@@ -357,6 +359,7 @@ def _history_to_messages(history: list[dict], *, profile_home=None, image_urls: 
     """``image_urls=False`` is the ``inline_images=false`` projection (#116511): image parts render ``[image]``
     so a remote client's history read stays kilobytes instead of re-transmitting every stored attachment."""
     from agent.history_commentary import project_history_commentary
+    from agent.message_metadata import typed_ask_text
     from session_rules.turns import withheld_prompt_text
     from tui_gateway.display_bounds import bounded_display_metadata, bounded_display_text
 
@@ -377,9 +380,17 @@ def _history_to_messages(history: list[dict], *, profile_home=None, image_urls: 
         # turn's commentary too: its tool rows still render, labelled from the calls read above).
         if m.get("display_kind") == "hidden":
             continue
-        content_text = (_user_media_display_text(m.get("content")) if role == "user" else None)
+        # A multimodal turn's injected context is appended to its content (a trailing part live, the
+        # flattened string after reload); the typed_ask stamp is the only record of what the user typed.
+        typed_ask = typed_ask_text(m) if role == "user" else None
+        # The media projection reads a flat string whole, injection included; a stamped flat row
+        # projects from the stamp below instead. A parts row's first part is the ask alone.
+        content_text = (_user_media_display_text(m.get("content"))
+                        if role == "user" and not (typed_ask and isinstance(m.get("content"), str)) else None)
         if content_text is None and role == "user":
-            content_text = _user_image_display_text(m.get("content"))
+            content_text = _user_image_display_text(m.get("content"), typed_ask=typed_ask)
+        if content_text is None and typed_ask:
+            content_text = _user_media_display_text(typed_ask) or typed_ask
         if content_text is None:
             content_text = _coerce_message_text(m.get("content"), image_urls=image_urls)
         if _is_display_hidden_marker(role, content_text):

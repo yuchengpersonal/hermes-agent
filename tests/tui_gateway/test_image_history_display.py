@@ -41,6 +41,28 @@ def test_flattened_screenshot_placeholder_still_projects(tmp_path):
                          {"role": "user", "text": f"Caption\n@image:`{path}`"}]
 
 
+def test_injected_context_part_is_not_shown_as_the_users_text(tmp_path):
+    """Regression for #171585: a pre_llm_call/memory injection appended to a multimodal turn is
+    model-facing context, not the user's words; the typed_ask stamp says what they typed."""
+    image = tmp_path / "shot.png"
+    image.write_bytes(b"image bytes")
+    url = "data:image/png;base64," + base64.b64encode(image.read_bytes()).decode()
+    ask = f"Caption\n\n[Image attached at: {image}]"
+    injected = "PLUGIN CONTEXT: " + "x" * 200
+    parts_row = {"role": "user",
+                 "content": [{"type": "text", "text": ask},
+                             {"type": "image_url", "image_url": {"url": url}},
+                             {"type": "text", "text": injected}],
+                 "display_metadata": {"typed_ask": ask}}
+    flat_row = {"role": "user", "content": ask + "\n[screenshot]\n" + injected,
+                "display_metadata": {"typed_ask": ask}}
+
+    displayed = server._history_to_messages([parts_row, flat_row])
+    assert displayed[0]["text"] == f"Caption\n\n@image:{image}"
+    assert displayed[1]["text"] == ask
+    assert all(injected not in message["text"] for message in displayed)
+
+
 def test_screenshot_placeholder_without_image_part_stays_unprojected(tmp_path):
     """Text-only rows carry no inline payload to verify against, so they keep whatever was stored."""
     image = tmp_path / "shot.png"
