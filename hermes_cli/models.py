@@ -1834,9 +1834,10 @@ def _provider_models_cache_path() -> Path:
 def _credential_fingerprint(provider: str) -> str:
     """Short hash of the credentials ``provider_model_ids(provider)`` would see right now.
 
-    API-key providers include their configured values and credential-file mtimes. Codex uses the
-    stable principal selected by its read-only resolver: routine token and pool-state writes must
-    not discard an account-scoped catalog, while a real account switch must invalidate it.
+    API-key providers include their configured values. Codex uses the stable principal selected by
+    its read-only resolver, and generic providers their own auth-store identity slice plus their
+    own credential files (``models_credential_fingerprint``): routine token and pool-state writes
+    must not discard an account-scoped catalog, while a real account switch must invalidate it.
     """
     import hashlib
 
@@ -1853,7 +1854,7 @@ def _credential_fingerprint(provider: str) -> str:
     except Exception:
         pass
 
-    from hermes_cli.models_process_fingerprint import process_catalog_identity
+    from hermes_cli.models_credential_fingerprint import process_catalog_identity
     process_profile, process_parts = process_catalog_identity(provider)
     parts += process_parts
 
@@ -1914,17 +1915,10 @@ def _credential_fingerprint(provider: str) -> str:
             path = os.path.expanduser(rel)
             _mtime_part(path, path)
     else:
-        try:
-            from hermes_constants import get_hermes_home
-            for rel in ("auth.json", "credentials.json"):
-                _mtime_part(rel, get_hermes_home() / rel)
-        except Exception:
-            pass
-        from providers import list_providers
-        profile_files = [rel for profile in list_providers() for rel in profile.catalog_credential_files]
-        for rel in ("~/.codex/auth.json", "~/.claude/.credentials.json", *profile_files, "~/.minimax/credentials.json"):
-            path = os.path.expanduser(rel)
-            _mtime_part(path, path)
+        # Only this provider's own credential identity: digesting the whole auth store and every
+        # provider's external files here let any routine write bust every catalog (#171608).
+        from hermes_cli.models_credential_fingerprint import provider_catalog_identity_parts
+        parts += provider_catalog_identity_parts(provider)
 
     blob = "|".join(parts).encode("utf-8", errors="replace")
     # blake2b, not sha256: fingerprint only (collisions = a harmless cache miss), and CodeQL's

@@ -850,7 +850,8 @@ class ProviderProfile:
     # Curated ids registered as this provider's row of core's static catalog (model detection,
     # defaults, validation) the way a built-in provider's curated list is; empty = no row.
     static_models: tuple = field(default=(), kw_only=True)
-    # Credential files (``~`` allowed) whose mtime is folded into every cached catalog's fingerprint.
+    # Credential files (``~`` allowed) whose digest is folded into this provider's cached catalog
+    # fingerprint (only its own catalog: another provider's files must not bust it, #171608).
     catalog_credential_files: tuple = field(default=(), kw_only=True)
     # True: the catalog source (``picker_catalog``, else ``fetch_models``) runs even when ``model.base_url``
     # differs from ``base_url`` (a plan/regional host), instead of core's relay probe. The source then owns

@@ -96,8 +96,12 @@ def test_refresh_drops_provider_owned_catalog_memos(only_acme):
 def test_catalog_credential_files_rekey_cached_catalogs(only_acme, tmp_path):
     cred = tmp_path / "acme-credentials.json"
     only_acme(_acme(catalog_credential_files=(str(cred),)))
-    before = models._credential_fingerprint("openrouter")
+    before = models._credential_fingerprint("acme-cat")
+    other_before = models._credential_fingerprint("openrouter")
 
     cred.write_text("{}", encoding="utf-8")
 
-    assert models._credential_fingerprint("openrouter") != before
+    assert models._credential_fingerprint("acme-cat") != before
+    # Only the owning provider's catalog rekeys (#171608): acme's credential file must not
+    # discard openrouter's cached catalog.
+    assert models._credential_fingerprint("openrouter") == other_before
