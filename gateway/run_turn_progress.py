@@ -147,10 +147,10 @@ def publish_worker_tool_event(authority, session_id, generation, frame) -> bool:
     if kind == "tool.start":
         from agent.display import build_tool_preview
         publish_api_tool_progress(authority, session_id, generation, "tool.started", name,
-                                  build_tool_preview(name, args), args)
+                                  build_tool_preview(name, args), args, tool_call_id=call_id)
     else:
         publish_api_tool_progress(authority, session_id, generation, "tool.completed", name, None, None,
-                                  is_error=frame["is_error"], result=result)
+                                  is_error=frame["is_error"], result=result, tool_call_id=call_id)
     return True
 
 
@@ -650,6 +650,8 @@ class GatewayTurnProgressMixin:
         # (``raw_response["undelivered_chunks"]``): only that tail is retried, ahead of newer lines.
         owed_tail: Any = None
         owed_tail_failures: int = 0
+        # (message_id, text) last confirmed on screen: the cancel flush skips re-editing it (#172947).
+        delivered: Any = None
 
     def _progress_edit_state(self, adapter) -> TurnRunner._ProgressEditState:
         ctx = self._ctx
@@ -682,7 +684,10 @@ class GatewayTurnProgressMixin:
             kwargs["finalize"] = True
         if st._edit_accepts_metadata:
             kwargs["metadata"] = ctx._progress_metadata
-        return await st.adapter.edit_message(**kwargs)
+        result = await st.adapter.edit_message(**kwargs)
+        if getattr(result, "success", False):
+            st.delivered = (message_id, content)
+        return result
 
     @staticmethod
     def _progress_text(lines: list) -> str:
@@ -716,6 +721,8 @@ class GatewayTurnProgressMixin:
         result = await st.adapter.send(
             chat_id=ctx.source.chat_id, content=text, reply_to=ctx._progress_reply_to, metadata=ctx._progress_metadata,
         )
+        if getattr(result, "success", False) and getattr(result, "message_id", None):
+            st.delivered = (result.message_id, text)
         self._track_progress_result(result)
         return result
 
@@ -846,8 +853,11 @@ class GatewayTurnProgressMixin:
 
     async def _flush_progress_edit(self, st) -> None:
         if st.can_edit and st.progress_lines and st.progress_msg_id and not _in_flood_window(st):
+            text = self._progress_text(st.progress_lines)
+            if st.delivered == (st.progress_msg_id, text):
+                return  # already on screen: a no-op edit only burns the platform's edit budget
             with suppress(Exception):
-                await self._edit_progress_message(st, st.progress_msg_id, self._progress_text(st.progress_lines))
+                await self._edit_progress_message(st, st.progress_msg_id, text)
 
     async def _drain_progress_on_cancel(self, st) -> None:
         ctx = self._ctx
@@ -986,9 +996,16 @@ class GatewayTurnProgressMixin:
                     # proactively rate-limit rather than react to 429s). Loop back to drain further
                     # queued messages before sending a single batched edit.
                     remaining = EDIT_INTERVAL - (time.monotonic() - last_edit_ts)
-                    if remaining > 0:
+                    if remaining > 0 and st.can_edit:
+                        # Held by the throttle, not delivered: owe the idle tick an edit once the
+                        # interval closes, or a long-running next tool leaves the bubble stale and
+                        # turn-end cancel drops the line (#172947). Separate-message mode falls
+                        # through instead, so its line still sends after the delay.
+                        st.flood_pending = True
                         await asyncio.sleep(remaining)
                         continue
+                    if remaining > 0:
+                        await asyncio.sleep(remaining)
                     if not ctx._run_still_current():
                         return
                     if not await self._progress_send_or_edit(st, msg):
@@ -996,15 +1013,25 @@ class GatewayTurnProgressMixin:
                 last_edit_ts = time.monotonic()
                 await self._progress_restore_typing(st)
             except queue.Empty:
-                if time.monotonic() - last_edit_ts >= EDIT_INTERVAL and await self._deliver_flood_pending_progress(st):
-                    last_edit_ts = time.monotonic()
-                await asyncio.sleep(0.3)
+                # A cancel landing in this handler (the idle steady state) cannot reach the
+                # sibling CancelledError clause, so drain here too or held lines drop (#172947).
+                try:
+                    if time.monotonic() - last_edit_ts >= EDIT_INTERVAL and await self._deliver_flood_pending_progress(st):
+                        last_edit_ts = time.monotonic()
+                    await asyncio.sleep(0.3)
+                except asyncio.CancelledError:
+                    await self._drain_progress_on_cancel(st)
+                    return
             except asyncio.CancelledError:
                 await self._drain_progress_on_cancel(st)
                 return
             except Exception as e:
                 logger.error("Progress message error: %s", e)
-                await asyncio.sleep(1)
+                try:
+                    await asyncio.sleep(1)
+                except asyncio.CancelledError:
+                    await self._drain_progress_on_cancel(st)
+                    return
 
     # ── ID-bearing lifecycle callbacks (agent thread) ───────────────────────────────────────
 
