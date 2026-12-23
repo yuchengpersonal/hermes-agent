@@ -679,6 +679,41 @@ def test_heartbeat_extends_claim_expires(worker_env):
     )
 
 
+def test_stale_attempt_heartbeat_does_not_extend_replacement_claim(worker_env):
+    """A heartbeat from a reclaimed attempt must not extend the claim of
+    the attempt that replaced it. Both attempts share the dispatcher's
+    ``host:pid`` claim lock, so the run id is the only fence (#174960)."""
+    from hermes_cli import kanban_db as kb
+    from hermes_cli import kanban_db_connect as kbc
+    from tools import kanban_tools as kt
+
+    # worker_env holds attempt 1 (its run id is pinned in the env).
+    # Reclaim it and let the same dispatcher claim attempt 2.
+    conn = kbc.connect()
+    try:
+        kb.reclaim_task(conn, worker_env, reason="operator")
+        replacement = kb.claim_task(conn, worker_env)
+        assert replacement is not None
+        conn.execute(
+            "UPDATE tasks SET claim_expires = ? WHERE id = ?", (1, worker_env))
+        conn.commit()
+    finally:
+        conn.close()
+
+    out = json.loads(kt._handle_heartbeat({}))
+    assert "error" in out
+
+    conn = kbc.connect()
+    try:
+        after = conn.execute(
+            "SELECT claim_expires FROM tasks WHERE id = ?", (worker_env,)
+        ).fetchone()["claim_expires"]
+    finally:
+        conn.close()
+    assert after == 1, (
+        f"stale attempt heartbeat extended the replacement claim to {after}")
+
+
 def _expire_claim(conn, tid):
     conn.execute("UPDATE tasks SET claim_expires = 1 WHERE id = ?", (tid,))
     conn.commit()
