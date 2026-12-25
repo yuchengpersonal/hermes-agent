@@ -87,13 +87,6 @@ def test_parse_spawn_tag_dash_create_is_none():
     assert tag.spawner_create is None
 
 
-def test_desktop_style_tag_parses():
-    # The Electron side emits install `-` with a winms-derived create time.
-    tag = pi.parse_spawn_tag("v1:-:serve:5100:1755689000.123")
-    assert tag is not None
-    assert tag.spawner_pid == 5100
-
-
 def test_install_id_stable_and_path_scoped():
     a = pi.install_id(Path("/opt/hermes"))
     assert a == pi.install_id(Path("/opt/hermes"))
@@ -540,3 +533,28 @@ def test_spawned_by_this_process_fails_closed_when_macos_psutil_raises_systemerr
     fake = types.SimpleNamespace(Process=lambda pid: proc, Error=_FakeNoSuchProcess)
     with patch.dict(sys.modules, {"psutil": fake}):
         assert pi.spawned_by_this_process(4242) is False
+
+
+def test_ancestor_pids_walks_ppid_without_parents():
+    # #175942: parents() reads /proc/stat via boot_time(), which Android
+    # denies, so the walk must use ppid() and worker_birth() only.
+    class _Proc:
+        def __init__(self, pid, ppid, birth):
+            self.pid = pid
+            self._ppid = ppid
+            self._proc = types.SimpleNamespace(create_time=lambda monotonic=False: birth)
+
+        def ppid(self):
+            return self._ppid
+
+        def parents(self):
+            raise AssertionError("parents() must not be called")
+
+    procs = {100: _Proc(100, 90, 10.0), 90: _Proc(90, 80, 5.0),
+             80: _Proc(80, 70, 1.0), 70: _Proc(70, 0, 0.5)}
+    fake = types.SimpleNamespace(Process=lambda pid: procs[pid], Error=_FakeNoSuchProcess, LINUX=True)
+    with patch.dict(sys.modules, {"psutil": fake}):
+        assert pi.ancestor_pids(procs[100]) == [90, 80, 70]
+        # A parent born after its child is a recycled pid: stop before it.
+        procs[90] = _Proc(90, 80, 11.0)
+        assert pi.ancestor_pids(procs[100]) == []

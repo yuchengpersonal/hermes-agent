@@ -56,6 +56,20 @@ _OWNED_JOB_LOCK = threading.Lock()
 _LEDGER_LOCK = threading.Lock()
 
 
+# Process-local on purpose: an env var would make every child (a PTY chat, a tool shell) read as the backend.
+_serve_backend = False
+
+
+def mark_serve_backend() -> None:
+    """Record that this process is a ``hermes serve`` / ``hermes dashboard`` backend."""
+    global _serve_backend
+    _serve_backend = True
+
+
+def is_serve_backend() -> bool:
+    return _serve_backend
+
+
 def install_id(project_root: Optional[Path] = None) -> str:
     """Stable 12-hex identifier for THIS install (derived from its path)."""
     if project_root is None:
@@ -105,6 +119,35 @@ def worker_birth(proc) -> float:
     if getattr(psutil, "LINUX", False):
         return float(proc._proc.create_time(monotonic=True))
     return process_birth(proc)
+
+
+def ancestor_pids(proc, hops: int = 3) -> list[int]:
+    """Up to *hops* ancestor pids of *proc*, nearest first, walking ``ppid()``.
+
+    ``psutil``'s ``parents()`` compares create times through ``boot_time()``, which
+    reads ``/proc/stat`` on Linux; Android denies apps that file, so a Kanban
+    worker on Termux could not even report its ancestors (#175942). ``ppid()``
+    and :func:`worker_birth` read only ``/proc/<pid>``. The birth comparison
+    keeps the recycled-pid guard ``parents()`` applies: a parent born after
+    its child is not the real parent, and the walk stops there. A hop that
+    vanishes or cannot be read also stops the walk, as ``parents()`` does.
+    """
+    import psutil
+    ancestors: list[int] = []
+    current = proc
+    for _ in range(hops):
+        try:
+            parent_pid = current.ppid()
+            if parent_pid <= 0:
+                break
+            parent = psutil.Process(parent_pid)
+            if worker_birth(parent) > worker_birth(current):
+                break
+        except (psutil.Error, ValueError):
+            break
+        ancestors.append(parent.pid)
+        current = parent
+    return ancestors
 
 
 def boot_start(proc) -> Optional[float]:
