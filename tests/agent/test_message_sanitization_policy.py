@@ -181,11 +181,14 @@ class TestReasoningEchoFamily:
 # ---------------------------------------------------------------------------
 
 class TestApplyReasoningContentPolicy:
-    def test_non_assistant_untouched(self):
-        api = {"role": "user", "content": "u", "reasoning_content": "keep"}
-        apply_reasoning_content_policy(
-            {"role": "user", "content": "u", "reasoning_content": "keep"}, api, True)
-        assert api["reasoning_content"] == "keep"
+    def test_non_assistant_reasoning_keys_stripped(self):
+        # A compaction carrier flipped assistant -> user keeps its reasoning
+        # keys in the dict; they are assistant-only on the wire and strict
+        # backends reject the request, so the policy strips them.
+        api = {"role": "user", "content": "u", "reasoning": "cot",
+               "reasoning_content": "cot", "reasoning_details": [{"type": "x"}]}
+        apply_reasoning_content_policy(dict(api), api, True)
+        assert api == {"role": "user", "content": "u"}
 
     def test_require_side_preserves_existing(self):
         api = {"role": "assistant", "content": "x"}
@@ -258,6 +261,13 @@ class TestReapplyReasoningEcho:
         msgs = copy.deepcopy(self.MSGS)
         assert reapply_reasoning_echo(msgs, False) == 1
         assert all("reasoning_content" not in m for m in msgs)
+
+    def test_non_assistant_carrier_keys_stripped(self):
+        msgs = [{"role": "user", "content": "summary", "reasoning": "cot",
+                 "reasoning_content": "cot", "reasoning_details": [{"type": "x"}]}]
+        assert reapply_reasoning_echo(msgs, True) == 1
+        assert msgs[0] == {"role": "user", "content": "summary"}
+        assert reapply_reasoning_echo(msgs, True) == 0
 
     def test_idempotent(self):
         import copy

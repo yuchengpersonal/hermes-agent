@@ -4221,6 +4221,12 @@ Write only the summary body. Do not include any preamble or prefix."""
                 _last_template_visible_role(compressed[: compressed.index(carrier)]) != "user"
             ):
                 carrier["role"] = "user"
+                # The carrier was an assistant row: its reasoning keys are
+                # assistant-only and strict backends reject them on a user
+                # row, wedging every later turn. Strip the whole family.
+                for _key in ("reasoning", "reasoning_content", "reasoning_details",
+                             "codex_reasoning_items", "codex_message_items"):
+                    carrier.pop(_key, None)
                 last_visible_role = _last_template_visible_role(compressed)
 
         if last_visible_role == "user":

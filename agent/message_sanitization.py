@@ -972,6 +972,11 @@ def apply_reasoning_content_policy(
     Keys the route does not read are removed, so a strict host never sees one (#45655, #70233).
     """
     if source_msg.get("role") != "assistant":
+        # Reasoning keys are assistant-only on the wire. A dict that was flipped to
+        # user/tool (compaction's summary carrier) can still carry them; strict
+        # backends reject the whole request, so strip rather than pass through.
+        for key in REASONING_CARRIERS:
+            api_msg.pop(key, None)
         return
     text = _replayable_reasoning_text(source_msg)
     effective = carriers if carriers is not None else (frozenset({RC}) if needs_thinking_pad else frozenset())
@@ -1013,9 +1018,14 @@ def reapply_reasoning_echo(api_messages: list, needs_thinking_pad: bool, carrier
     """
     changed = 0
     for api_msg in api_messages:
-        if api_msg.get("role") != "assistant":
-            continue
         before = _reasoning_shape(api_msg)
+        if api_msg.get("role") != "assistant":
+            # Same strip as apply_reasoning_content_policy: a role-flipped carrier
+            # must not keep assistant-only reasoning keys on any route.
+            for key in REASONING_CARRIERS:
+                api_msg.pop(key, None)
+            changed += _reasoning_shape(api_msg) != before
+            continue
         if carriers is None and needs_thinking_pad and api_msg.get(RC):
             continue
         apply_reasoning_content_policy(api_msg, api_msg, needs_thinking_pad, carriers)
