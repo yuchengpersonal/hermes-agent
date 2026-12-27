@@ -117,6 +117,18 @@ def _handshake_answered_with_unsupported_version(exc: BaseException) -> bool:
     return "unsupported protocol version from the server" in str(_unwrap_exception_group(exc)).lower()
 
 
+def _discover_answered_with_unsupported_version(exc: BaseException) -> bool:
+    """True when ``server/discover`` answered JSON-RPC -32022 (UnsupportedProtocolVersion):
+    a modern server with no protocol version in common. Distinct from a legacy peer that
+    does not understand discovery (-32601), which still falls back to ``initialize``."""
+    for node in _iter_exception_nodes(exc):
+        if getattr(node, "code", None) == -32022:
+            return True
+        if getattr(getattr(node, "error", None), "code", None) == -32022:
+            return True
+    return False
+
+
 def _is_method_not_found_error(exc: BaseException) -> bool:
     """True if *exc* is a JSON-RPC ``method not found`` (-32601; ``ping`` is optional in MCP). The
     substring fallback includes "Unknown method: <name>" — without it the ping→list_tools keepalive

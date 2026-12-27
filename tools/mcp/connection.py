@@ -38,6 +38,7 @@ from tools.mcp.errors import (
     McpCredentialsRejectedError,
     _credentials_rejected_error,
     _describe_http_failure,
+    _discover_answered_with_unsupported_version,
     _handshake_answered_with_unsupported_version,
     _is_method_not_found_error,
     _is_streamable_http_rejection,
@@ -1050,7 +1051,8 @@ class MCPServerTask:
         try:
             return await call("discover")
         except Exception as exc:
-            if isinstance(exc, asyncio.TimeoutError) or self._credentials_rejection_recorded():
+            if isinstance(exc, asyncio.TimeoutError) or self._credentials_rejection_recorded() \
+                    or _discover_answered_with_unsupported_version(exc):
                 raise
             logger.info("MCP server '%s': server/discover rejected (%s) under protocol=%s — falling back to legacy initialize", self.name, exc, mode)
             try:
