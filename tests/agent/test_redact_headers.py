@@ -161,3 +161,17 @@ def test_an_object_start_is_found_across_read_steps():
     for size in range(80):
         text = '{"comment":"Authorization ' + "x" * size + '\\\\\\"' + "y" * 20 + f'",{_NAME},{_VALUE}}}'
         assert "9f8e7d6c5b4a39281706f5e4d3c2b1a0" not in redact_sensitive_text(text, force=True, file_read=True)
+
+
+def test_a_credential_joined_to_a_scheme_only_string_is_masked():
+    """``"Bearer " + "…"``: the scheme string marks the next string as the credential."""
+    secret = "aB3dF6hJ9kL2mN5pQ8rS1tV4wX7yZ0cE"
+    for text in (f'{{"Authorization": "Bearer " + "{secret}"}}', f"{{'Authorization': 'Bearer ' + '{secret}'}}",
+                 f'{{"Authorization": "Bearer %s" % "{secret}"}}',
+                 f'{{"Authorization": "Bearer {{}}".format("{secret}")}}',
+                 f'{{"Authorization": "Bearer " "{secret}"}}', f'{{"Authorization": "Basic " + "{secret}"}}',
+                 json.dumps({"body": f'"Bearer " + "{secret}"'})):
+        assert secret not in redact_sensitive_text(text, force=True), text
+    for text in ('{"Authorization": "Bearer " + token}', '{"Authorization": "Bearer " + "${API_TOKEN}"}',
+                 '{"Authorization": "Bearer " + "YOUR_API_KEY"}', '"Bearer " + "hello world this is prose"'):
+        assert redact_sensitive_text(text, force=True) == text

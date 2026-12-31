@@ -36,6 +36,7 @@ from agent.redaction.gates import (
 )
 from agent.redaction.prefix_matcher import _compile_prefix_matcher, _compile_prefix_sub_matcher
 from agent.redaction.process_env import looks_up_environ_through_a_pipe, prints_process_environment
+from agent.redaction.quoted_authorization import redact_split_scheme_credentials
 from agent.redact_credential_stores import (
     _LINE_NUMBER_GUTTER, _SECRET_CFG_NAMES, aws_credential_process_keys, outside_spans,
     may_have_assignment_key, redact_credential_store_lines,
@@ -1546,6 +1547,11 @@ def redact_credential_shapes(text: str, *, force: bool = False, code_file: bool 
     if secret_file:
         text = _redact_credential_store_lines(text, mask_nonreusable=file_read)
         aws_command_lines = aws_credential_process_keys(text)
+    # A scheme-only string joined to a credential (``"Bearer " + "…"``): before the assignment
+    # passes, which would mask the scheme word and leave the joined credential visible.
+    text = redact_split_scheme_credentials(
+        text, _mask_token_nonreusable if file_read else _mask_token, is_reference_value,
+        lambda word: _looks_like_opaque_credential(word) and not _is_flag_path_reference("", word))
     if not code_file:
         text = outside_spans(text, aws_command_lines, lambda t: _redact_assignments(t, folded, mask_nonreusable=file_read))
 

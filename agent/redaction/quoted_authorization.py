@@ -24,6 +24,14 @@ _QUOTE = r"(?<!\\)(\\*+)([\"'])"
 _TOKEN_RE = re.compile(_QUOTE + r"|[{}]")
 _STOP_RE = re.compile(_QUOTE + r"|[\r\n]")
 _PAIR_NAME_KEYS = frozenset({"name", "key"})
+# A scheme-only string joined to the credential in the next string: ``"Bearer " + "…"``,
+# ``"Bearer %s" % "…"``, ``"Bearer {}".format("…")``, or side by side. The scheme string marks
+# the next one as a credential even outside an Authorization assignment. Backreferences keep
+# the escape depth of an encoded dump (``\"Bearer \" + \"…\"``) consistent across both strings.
+_SPLIT_SCHEME_RE = re.compile(
+    r"(\\*+)([\"'])(bearer|basic|bot|token|digest|negotiate|ntlm|oauth|apikey|hawk|aws4-hmac-sha256)"
+    r"(?:\s+|\s+%\w|\s+\{\d*\})\1\2\s*(?:\+|%|\.format\s*\(\s*)?\s*\1([\"'])([^\"'\r\n]+?)\1\4",
+    re.IGNORECASE)
 
 _SCHEME_RE = re.compile(r"[A-Za-z][\w.+-]*\s+(?=\S)")
 _KNOWN_SCHEMES = frozenset({
@@ -169,6 +177,7 @@ def _value_spans(text: str, pos: int, depth: "int | None") -> "list[tuple[int, i
 def redact_quoted_authorization(text: str, mask, is_reference, is_opaque) -> str:
     """Mask quoted Authorization values with *mask*; references, samples and prose stay. The value checks
     are the caller's own, passed in so this module never imports the facade back."""
+    text = redact_split_scheme_credentials(text, mask, is_reference, is_opaque)
     spans: list[tuple[int, int]] = []
     walked: set[tuple[int, int]] = set()  # the strings of the object read last, and its fields
     fields: dict[str, tuple[int, int]] = {}
@@ -205,5 +214,21 @@ def redact_quoted_authorization(text: str, mask, is_reference, is_opaque) -> str
     for start, end in sorted(set(spans)):
         if start >= pos and (masked := _masked(text[start:end], mask, is_reference, is_opaque)) is not None:
             out += [text[pos:start], masked]
+            pos = end
+    return "".join(out) + text[pos:] if out else text
+
+
+def redact_split_scheme_credentials(text: str, mask, is_reference, is_opaque) -> str:
+    """Mask a credential in the string after a scheme-only string (``"Bearer " + "…"``).
+
+    Runs before the assignment passes, which would otherwise mask the scheme word itself
+    (``'Authorization': 'Bearer '``) and leave the joined credential visible."""
+    out, pos = [], 0
+    for m in _SPLIT_SCHEME_RE.finditer(text):
+        start, end = m.span(5)
+        value = text[start:end]
+        if start >= pos and not _is_marked(value) and not is_reference(value) and (
+                _is_credential(value, is_opaque) or m.group(3).lower() == "basic" and _is_basic_pair(value)):
+            out += [text[pos:start], mask(value)]
             pos = end
     return "".join(out) + text[pos:] if out else text
